@@ -106,7 +106,7 @@ export class CDPBridge extends EventEmitter {
         target = targets.find(t => t.id === targetId);
       }
       if (!target) {
-        target = targets.find(t => t.type === 'page' && t.url.includes('workbench'));
+        target = this.pickDefaultTarget(targets);
       }
       if (!target) {
         target = targets.find(t => t.type === 'page');
@@ -235,6 +235,27 @@ export class CDPBridge extends EventEmitter {
         // until they get polled with their own temporary CDP connection)
         return { id: t.id, title: parseCdpTitle(t.title), url: t.url, wsUrl: t.webSocketDebuggerUrl };
       });
+  }
+
+  private pickDefaultTarget(targets: CDPTarget[]): CDPTarget | undefined {
+    const pages = targets.filter(
+      t => t.type === 'page' && t.url.includes('workbench') && t.webSocketDebuggerUrl,
+    );
+    if (pages.length === 0) return undefined;
+
+    const scoreTarget = (t: CDPTarget): number => {
+      let score = 0;
+      const title = t.title.toLowerCase();
+      const url = t.url.toLowerCase();
+      if (title.includes('settings')) score -= 1000;
+      if (url.includes('settings')) score -= 500;
+      // Prefer editor windows (file tab in title) over bare project/settings pages.
+      if (/\.\w[\w.-]*\s+-\s+/.test(t.title)) score += 50;
+      if (url.includes('file://') || url.includes('/file/')) score += 20;
+      return score;
+    };
+
+    return pages.slice().sort((a, b) => scoreTarget(b) - scoreTarget(a))[0];
   }
 
   private handleDisconnect(): void {
