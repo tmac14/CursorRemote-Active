@@ -61,6 +61,14 @@
       {
         "command": "cursorRemote.openSetup",
         "title": "CursorRemote: Open Setup Panel"
+      },
+      {
+        "command": "cursorRemote.copyTunnelUrl",
+        "title": "CursorRemote: Copy Tunnel URL"
+      },
+      {
+        "command": "cursorRemote.openTunnelUrl",
+        "title": "CursorRemote: Open Tunnel URL"
       }
     ],
     "configuration": {
@@ -140,6 +148,35 @@
             "raw"
           ],
           "markdownDescription": "Telegram transport implementation. Use `grammy` (default) for the Grammy framework, or `raw` for a lightweight fetch-based transport if Grammy hangs on startup."
+        },
+        "cursorRemote.cloudflare.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Expose the relay via **cloudflared** tunnel. Requires a web client password. Uses the cloudflared CLI already configured on this machine — no Cloudflare credentials are stored in the extension."
+        },
+        "cursorRemote.cloudflare.mode": {
+          "type": "string",
+          "default": "quick",
+          "enum": [
+            "quick",
+            "named"
+          ],
+          "markdownDescription": "**quick** — ephemeral `*.trycloudflare.com` URL. **named** — `cloudflared tunnel run` using the host's existing config (e.g. `%USERPROFILE%\\.cloudflared\\config.yml` on Windows)."
+        },
+        "cursorRemote.cloudflare.binaryPath": {
+          "type": "string",
+          "default": "cloudflared",
+          "markdownDescription": "Path to the `cloudflared` executable (must be on PATH or an absolute path)."
+        },
+        "cursorRemote.cloudflare.configPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional path to `config.yml` for **named** tunnels. Leave empty to use the default user config from `cloudflared tunnel login`."
+        },
+        "cursorRemote.cloudflare.tunnelName": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Optional tunnel name passed to `cloudflared tunnel run <name>` when using **named** mode."
         }
       }
     },

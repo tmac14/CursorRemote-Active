@@ -209,6 +209,7 @@ export class ServerManager extends EventEmitter {
         this.setState('stopped');
       }
       this.emit('stopped');
+      this.emit('serverStopped');
     });
 
     this.child.on('error', (err) => {
@@ -261,6 +262,9 @@ export class ServerManager extends EventEmitter {
       });
 
       child.kill('SIGTERM');
+    }).then(() => {
+      this.setState('stopped');
+      this.emit('serverStopped');
     });
   }
 
@@ -270,11 +274,18 @@ export class ServerManager extends EventEmitter {
   }
 
   async openWebClient(): Promise<void> {
+    await this.openUrl(this.getLocalWebClientUrl());
+  }
+
+  getLocalWebClientUrl(): string {
     const config = vscode.workspace.getConfiguration('cursorRemote');
     const port = config.get<number>('serverPort', 3000);
     const host = config.get<string>('serverHost', '127.0.0.1');
     const displayHost = host === '0.0.0.0' ? 'localhost' : host;
-    const url = `http://${displayHost}:${port}`;
+    return `http://${displayHost}:${port}`;
+  }
+
+  async openUrl(url: string): Promise<void> {
     this.outputChannel.info(`[${this.windowName}] Opening web client: ${url}`);
 
     if (process.platform === 'win32') {

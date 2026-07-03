@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { ServerManager } from './server-manager.js';
+import type { TunnelManager } from './tunnel-manager.js';
 import type { LicenseManager } from './license-manager.js';
 import type { HealthData } from './status-bar.js';
 
@@ -10,17 +11,25 @@ export class StatusTreeView implements vscode.TreeDataProvider<TreeItem> {
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   private serverManager: ServerManager;
+  private tunnelManager: TunnelManager;
   private licenseManager: LicenseManager;
   private licensed = false;
   private version: string;
 
-  constructor(serverManager: ServerManager, licenseManager: LicenseManager, version: string) {
+  constructor(
+    serverManager: ServerManager,
+    licenseManager: LicenseManager,
+    tunnelManager: TunnelManager,
+    version: string,
+  ) {
     this.serverManager = serverManager;
+    this.tunnelManager = tunnelManager;
     this.licenseManager = licenseManager;
     this.version = version;
     serverManager.on('health', () => this.refresh());
     serverManager.on('stateChanged', () => this.refresh());
     serverManager.on('stopped', () => this.refresh());
+    tunnelManager.on('stateChanged', () => this.refresh());
 
     licenseManager.checkLicense().then(valid => {
       this.licensed = valid;
@@ -142,6 +151,31 @@ export class StatusTreeView implements vscode.TreeDataProvider<TreeItem> {
         windowsItem.iconPath = new vscode.ThemeIcon('multiple-windows');
         windowsItem.description = health.windows.map(w => w.title).join(', ');
         items.push(windowsItem);
+      }
+    }
+
+    const tunnel = this.tunnelManager.getStatusSnapshot();
+    if (tunnel.enabled) {
+      const tunnelLabel = tunnel.state === 'running' && tunnel.url
+        ? `Tunnel: ${tunnel.url}`
+        : `Tunnel: ${tunnel.state.charAt(0).toUpperCase() + tunnel.state.slice(1)}`;
+      const tunnelItem = new vscode.TreeItem(tunnelLabel);
+      tunnelItem.iconPath = new vscode.ThemeIcon(
+        tunnel.state === 'running' ? 'cloud' :
+        tunnel.state === 'error' ? 'error' : 'loading~spin'
+      );
+      if (tunnel.error) tunnelItem.description = tunnel.error.substring(0, 80);
+      else if (!tunnel.isOwner) tunnelItem.description = 'observer';
+      if (tunnel.state === 'running' && tunnel.url) {
+        tunnelItem.command = { command: 'cursorRemote.openTunnelUrl', title: 'Open Tunnel URL' };
+      }
+      items.push(tunnelItem);
+
+      if (tunnel.state === 'running' && tunnel.url) {
+        const copyTunnel = new vscode.TreeItem('Copy Tunnel URL');
+        copyTunnel.iconPath = new vscode.ThemeIcon('copy');
+        copyTunnel.command = { command: 'cursorRemote.copyTunnelUrl', title: 'Copy Tunnel URL' };
+        items.push(copyTunnel);
       }
     }
 

@@ -3,11 +3,13 @@ import { randomBytes } from 'crypto';
 import { createOutputChannel } from './output-channel.js';
 import { createStatusBar } from './status-bar.js';
 import { ServerManager } from './server-manager.js';
+import { TunnelManager } from './tunnel-manager.js';
 import { LicenseManager } from './license-manager.js';
 import { StatusTreeView } from './tree-view.js';
 import { SetupPanel } from './setup-panel.js';
 
 let serverManager: ServerManager | undefined;
+let tunnelManager: TunnelManager | undefined;
 
 async function ensurePassword(): Promise<void> {
   const config = vscode.workspace.getConfiguration('cursorRemote');
@@ -17,7 +19,6 @@ async function ensurePassword(): Promise<void> {
   const generated = randomBytes(16).toString('base64url');
   await config.update('webappPassword', generated, vscode.ConfigurationTarget.Global);
 
-  // Fire-and-forget — don't block activate() waiting for user interaction
   vscode.window.showInformationMessage(
     `CursorRemote: A web client password has been generated: ${generated}`,
     'Copy to Clipboard',
@@ -31,9 +32,14 @@ async function ensurePassword(): Promise<void> {
   });
 }
 
+function resolveWebClientUrl(): string {
+  const tunnelUrl = tunnelManager?.publicUrl;
+  if (tunnelUrl) return tunnelUrl;
+  return serverManager!.getLocalWebClientUrl();
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const outputChannel = createOutputChannel();
-
   const statusBarItem = createStatusBar(context);
 
   const licenseManager = new LicenseManager(context, () => {
@@ -49,18 +55,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     () => licenseManager.getKey()
   );
 
+  tunnelManager = new TunnelManager(context, outputChannel, serverManager);
+
+  serverManager.on('health', () => {
+    void tunnelManager!.onServerHealthy();
+  });
+  serverManager.on('serverStopped', () => {
+    tunnelManager!.onServerStopped();
+  });
+  serverManager.on('started', () => {
+    void tunnelManager!.checkCloudflaredInstalled();
+  });
+
   serverManager.startDirWatcher();
 
   const extensionVersion = context.extension.packageJSON?.version ?? 'unknown';
-  const treeView = new StatusTreeView(serverManager, licenseManager, extensionVersion);
+  const treeView = new StatusTreeView(serverManager, licenseManager, tunnelManager, extensionVersion);
+
+  tunnelManager.on('stateChanged', () => {
+    treeView.refresh();
+    SetupPanel.refreshIfOpen();
+  });
 
   context.subscriptions.push(
     outputChannel,
     vscode.window.registerTreeDataProvider('cursorRemote.status', treeView),
     vscode.commands.registerCommand('cursorRemote.start', () => serverManager!.start()),
     vscode.commands.registerCommand('cursorRemote.stop', () => serverManager!.stop(true)),
-    vscode.commands.registerCommand('cursorRemote.restart', () => serverManager!.restart()),
-    vscode.commands.registerCommand('cursorRemote.openWebClient', () => serverManager!.openWebClient()),
+    vscode.commands.registerCommand('cursorRemote.restart', async () => {
+      await tunnelManager!.stop();
+      await serverManager!.restart();
+    }),
+    vscode.commands.registerCommand('cursorRemote.openWebClient', async () => {
+      const url = resolveWebClientUrl();
+      await serverManager!.openUrl(url);
+    }),
+    vscode.commands.registerCommand('cursorRemote.copyTunnelUrl', () => tunnelManager!.copyPublicUrl()),
+    vscode.commands.registerCommand('cursorRemote.openTunnelUrl', () => tunnelManager!.openPublicUrl()),
     vscode.commands.registerCommand('cursorRemote.showLogs', () => outputChannel.show()),
     vscode.commands.registerCommand('cursorRemote.enterLicenseKey', async () => {
       await licenseManager.promptForKey();
@@ -71,7 +102,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await licenseManager.clearKey();
       treeView.refresh();
     }),
-    vscode.commands.registerCommand('cursorRemote.openSetup', () => SetupPanel.createOrShow(context)),
+    vscode.commands.registerCommand('cursorRemote.openSetup', () => SetupPanel.createOrShow(context, tunnelManager!)),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('cursorRemote.cloudflare')) {
+        void tunnelManager!.reload();
+        treeView.refresh();
+      }
+      if (e.affectsConfiguration('cursorRemote.serverPort')) {
+        void tunnelManager!.reload();
+      }
+    }),
   );
 
   ensurePassword().catch(err => {
@@ -89,6 +129,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export async function deactivate(): Promise<void> {
+  if (tunnelManager) {
+    tunnelManager.dispose();
+  }
   if (serverManager) {
     await serverManager.stop();
     serverManager.dispose();

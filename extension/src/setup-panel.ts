@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
+import type { TunnelManager } from './tunnel-manager.js';
 
 interface TelegramAuth {
   token: string;
@@ -23,10 +24,11 @@ export class SetupPanel {
   private static readonly viewType = 'cursorRemote.setup';
   private readonly panel: vscode.WebviewPanel;
   private readonly context: vscode.ExtensionContext;
+  private readonly tunnelManager: TunnelManager;
   private disposables: vscode.Disposable[] = [];
   private _disposed = false;
 
-  public static createOrShow(context: vscode.ExtensionContext): void {
+  public static createOrShow(context: vscode.ExtensionContext, tunnelManager: TunnelManager): void {
     if (SetupPanel.currentPanel) {
       SetupPanel.currentPanel.panel.reveal(vscode.ViewColumn.One);
       SetupPanel.currentPanel.updateWebview();
@@ -40,12 +42,17 @@ export class SetupPanel {
       { enableScripts: true, retainContextWhenHidden: true }
     );
 
-    SetupPanel.currentPanel = new SetupPanel(panel, context);
+    SetupPanel.currentPanel = new SetupPanel(panel, context, tunnelManager);
   }
 
-  private constructor(panel: vscode.WebviewPanel, context: vscode.ExtensionContext) {
+  public static refreshIfOpen(): void {
+    SetupPanel.currentPanel?.updateWebview();
+  }
+
+  private constructor(panel: vscode.WebviewPanel, context: vscode.ExtensionContext, tunnelManager: TunnelManager) {
     this.panel = panel;
     this.context = context;
+    this.tunnelManager = tunnelManager;
 
     this.updateWebview();
 
@@ -131,12 +138,55 @@ export class SetupPanel {
         this.updateWebview();
         break;
       }
+      case 'setCloudflare': {
+        const enabled = !!msg.enabled;
+        const mode = (msg.mode as string) === 'named' ? 'named' : 'quick';
+        const configPath = (msg.configPath as string) ?? '';
+        const tunnelName = (msg.tunnelName as string) ?? '';
+        const binaryPath = (msg.binaryPath as string) ?? 'cloudflared';
+
+        if (enabled) {
+          const pw = config.get<string>('webappPassword', '').trim();
+          if (!pw) {
+            vscode.window.showErrorMessage(
+              'Set a web client password before enabling the Cloudflare tunnel.'
+            );
+            break;
+          }
+        }
+
+        await config.update('cloudflare.enabled', enabled, vscode.ConfigurationTarget.Global);
+        await config.update('cloudflare.mode', mode, vscode.ConfigurationTarget.Global);
+        await config.update('cloudflare.configPath', configPath, vscode.ConfigurationTarget.Global);
+        await config.update('cloudflare.tunnelName', tunnelName, vscode.ConfigurationTarget.Global);
+        await config.update('cloudflare.binaryPath', binaryPath || 'cloudflared', vscode.ConfigurationTarget.Global);
+
+        await this.tunnelManager.reload();
+        if (enabled) {
+          vscode.window.showInformationMessage(
+            'Cloudflare tunnel settings saved. Tunnel starts when the server is healthy.'
+          );
+        } else {
+          vscode.window.showInformationMessage('Cloudflare tunnel disabled.');
+        }
+        this.updateWebview();
+        break;
+      }
+      case 'copyTunnelUrl': {
+        await this.tunnelManager.copyPublicUrl();
+        break;
+      }
+      case 'openTunnelUrl': {
+        await this.tunnelManager.openPublicUrl();
+        break;
+      }
     }
   }
 
   private updateWebview(): void {
     const config = vscode.workspace.getConfiguration('cursorRemote');
     const telegramAuth = loadTelegramAuth(this.context);
+    const tunnel = this.tunnelManager.getStatusSnapshot();
     const state = {
       serverHost: config.get<string>('serverHost', '127.0.0.1'),
       serverPort: config.get<number>('serverPort', 3000),
@@ -146,6 +196,16 @@ export class SetupPanel {
       telegramImpl: config.get<string>('telegram.impl', 'grammy'),
       telegramRegisterToken: telegramAuth?.token ?? '',
       telegramRegisteredUsers: telegramAuth?.registeredUsers ?? [],
+      cloudflareEnabled: config.get<boolean>('cloudflare.enabled', false),
+      cloudflareMode: config.get<string>('cloudflare.mode', 'quick'),
+      cloudflareConfigPath: config.get<string>('cloudflare.configPath', ''),
+      cloudflareTunnelName: config.get<string>('cloudflare.tunnelName', ''),
+      cloudflareBinaryPath: config.get<string>('cloudflare.binaryPath', 'cloudflared'),
+      tunnelState: tunnel.state,
+      tunnelUrl: tunnel.url ?? '',
+      tunnelError: tunnel.error ?? '',
+      tunnelIsOwner: tunnel.isOwner,
+      cloudflaredVersion: tunnel.cloudflaredVersion ?? '',
     };
     this.panel.webview.html = getWebviewContent(state);
   }
@@ -169,6 +229,16 @@ interface PanelState {
   telegramImpl: string;
   telegramRegisterToken: string;
   telegramRegisteredUsers: { id: number; username?: string; firstName?: string; registeredAt?: string }[];
+  cloudflareEnabled: boolean;
+  cloudflareMode: string;
+  cloudflareConfigPath: string;
+  cloudflareTunnelName: string;
+  cloudflareBinaryPath: string;
+  tunnelState: string;
+  tunnelUrl: string;
+  tunnelError: string;
+  tunnelIsOwner: boolean;
+  cloudflaredVersion: string;
 }
 
 function getWebviewContent(state: PanelState): string {
@@ -437,6 +507,63 @@ function getWebviewContent(state: PanelState): string {
         Open <strong>http://${escapeHtml(state.serverHost === '0.0.0.0' ? '&lt;your-ip&gt;' : state.serverHost)}:${state.serverPort}</strong> in any browser to connect.
       </p>
     </div>
+
+    <div class="card">
+      <h3>Cloudflare Tunnel</h3>
+      <p>Expose the relay through <code>cloudflared</code> using the CLI already configured on this machine. No Cloudflare credentials are stored in the extension.</p>
+
+      <label style="display:flex;align-items:center;gap:8px;margin:12px 0;">
+        <input type="checkbox" id="cfEnabled" ${state.cloudflareEnabled ? 'checked' : ''} />
+        <strong>Enable Cloudflare Tunnel</strong>
+      </label>
+
+      <p class="info-text">Requires a <strong>web client password</strong> above. The tunnel forwards to <code>127.0.0.1:${state.serverPort}</code>.</p>
+
+      <div class="radio-group" id="cfModeGroup" style="${state.cloudflareEnabled ? '' : 'opacity:0.5;pointer-events:none;'}">
+        <label class="radio-option ${state.cloudflareMode === 'quick' ? 'selected' : ''}">
+          <input type="radio" name="cfMode" value="quick" ${state.cloudflareMode === 'quick' ? 'checked' : ''} />
+          <div class="radio-label">
+            <strong>Quick tunnel (no account in extension)</strong>
+            <span>Ephemeral <code>*.trycloudflare.com</code> URL each time the tunnel starts.</span>
+          </div>
+        </label>
+        <label class="radio-option ${state.cloudflareMode === 'named' ? 'selected' : ''}">
+          <input type="radio" name="cfMode" value="named" ${state.cloudflareMode === 'named' ? 'checked' : ''} />
+          <div class="radio-label">
+            <strong>Named tunnel (host CLI config)</strong>
+            <span>Uses <code>cloudflared tunnel run</code> with the config already on this PC (e.g. <code>%USERPROFILE%\\.cloudflared\\config.yml</code>). Run <code>cloudflared tunnel login</code> once in a terminal if needed.</span>
+          </div>
+        </label>
+      </div>
+
+      <div class="mt" id="cfNamedFields" style="${state.cloudflareMode === 'named' && state.cloudflareEnabled ? '' : 'display:none;'}">
+        <label class="info-text">Config path (optional — blank = default user config)</label>
+        <input type="text" id="cfConfigPath" placeholder="C:\\Users\\you\\.cloudflared\\config.yml" value="${escapeHtml(state.cloudflareConfigPath)}" style="width:100%;margin-top:4px;" />
+        <label class="info-text mt">Tunnel name (optional — from config.yml)</label>
+        <input type="text" id="cfTunnelName" placeholder="my-tunnel" value="${escapeHtml(state.cloudflareTunnelName)}" style="width:100%;margin-top:4px;" />
+      </div>
+
+      <label class="info-text mt">cloudflared binary</label>
+      <input type="text" id="cfBinaryPath" value="${escapeHtml(state.cloudflareBinaryPath)}" placeholder="cloudflared" style="width:100%;margin-top:4px;" />
+
+      <div class="actions">
+        <button id="saveCloudflare">Save Tunnel Settings</button>
+        ${state.tunnelUrl ? '<button class="secondary" id="copyTunnelUrl">Copy Tunnel URL</button><button class="secondary" id="openTunnelUrl">Open Tunnel URL</button>' : ''}
+      </div>
+
+      <p class="info-text mt">
+        Status: <strong>${escapeHtml(state.tunnelState)}</strong>
+        ${state.cloudflaredVersion ? ` · cloudflared ${escapeHtml(state.cloudflaredVersion)}` : ''}
+        ${!state.tunnelIsOwner && state.cloudflareEnabled ? ' · observer window' : ''}
+      </p>
+      ${state.tunnelUrl ? `<p class="info-text mt">Public URL: <code>${escapeHtml(state.tunnelUrl)}</code></p>` : ''}
+      ${state.tunnelError ? `<p class="info-text mt" style="color:var(--vscode-errorForeground);">${escapeHtml(state.tunnelError)}</p>` : ''}
+
+      <p class="info-text mt">
+        Install: <code>winget install Cloudflare.cloudflared</code> (Windows) ·
+        <a href="#" onclick="sendMsg({type:'openExternal',url:'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'})">Other platforms</a>
+      </p>
+    </div>
   </div>
 
   <!-- Telegram Tab -->
@@ -620,6 +747,41 @@ function getWebviewContent(state: PanelState): string {
     document.getElementById('copySettingsFilter')?.addEventListener('click', () => {
       sendMsg({ type: 'copySettingsFilter' });
     });
+
+    const cfEnabled = document.getElementById('cfEnabled');
+    const cfModeGroup = document.getElementById('cfModeGroup');
+    const cfNamedFields = document.getElementById('cfNamedFields');
+    function syncCfUi() {
+      const on = cfEnabled?.checked;
+      if (cfModeGroup) {
+        cfModeGroup.style.opacity = on ? '1' : '0.5';
+        cfModeGroup.style.pointerEvents = on ? 'auto' : 'none';
+      }
+      const mode = document.querySelector('input[name="cfMode"]:checked')?.value;
+      if (cfNamedFields) cfNamedFields.style.display = on && mode === 'named' ? '' : 'none';
+    }
+    cfEnabled?.addEventListener('change', syncCfUi);
+    document.querySelectorAll('input[name="cfMode"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        document.querySelectorAll('#cfModeGroup .radio-option').forEach(o => o.classList.remove('selected'));
+        radio.closest('.radio-option')?.classList.add('selected');
+        syncCfUi();
+      });
+    });
+    syncCfUi();
+
+    document.getElementById('saveCloudflare')?.addEventListener('click', () => {
+      sendMsg({
+        type: 'setCloudflare',
+        enabled: !!cfEnabled?.checked,
+        mode: document.querySelector('input[name="cfMode"]:checked')?.value || 'quick',
+        configPath: document.getElementById('cfConfigPath')?.value || '',
+        tunnelName: document.getElementById('cfTunnelName')?.value || '',
+        binaryPath: document.getElementById('cfBinaryPath')?.value || 'cloudflared',
+      });
+    });
+    document.getElementById('copyTunnelUrl')?.addEventListener('click', () => sendMsg({ type: 'copyTunnelUrl' }));
+    document.getElementById('openTunnelUrl')?.addEventListener('click', () => sendMsg({ type: 'openTunnelUrl' }));
   </script>
 </body>
 </html>`;
