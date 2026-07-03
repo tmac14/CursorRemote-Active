@@ -7,6 +7,7 @@ import type { WindowMonitor } from '../../window-monitor.js';
 import { escapeHtml, formatElement, formatPlanFull, mergeFormattedBlocks, splitMessage } from './formatter.js';
 import type { PlanBlock } from '../../types.js';
 import { cleanTabTitle } from '../../dom-extractor.js';
+import { truncateTelegramCallbackAnswer } from '../../message-wrapper-dom.js';
 import { normalizeWindowTitle } from './topic-manager.js';
 import { tgKeyboard, type BotContext, type TelegramApiClient } from './tg-types.js';
 
@@ -1039,6 +1040,25 @@ export function resolveStableActionSelector(action: string): string | undefined 
 }
 
 /**
+ * Resolve the CSS selector for an inline-keyboard action.
+ * Prefer stable class selectors — hashed buildSelectorPath() values break when
+ * Cursor's DOM changes. Fall back to the per-card hash when no stable selector exists.
+ */
+export function resolveActionSelectorPath(
+  action: string,
+  hash: string,
+  resolveHash: (h: string) => string | undefined,
+): string | undefined {
+  const stableFallback = resolveStableActionSelector(action);
+  const fromHash = resolveHash(hash);
+  return stableFallback ?? fromHash;
+}
+
+function tgCallbackAnswer(text: string): { text: string } {
+  return { text: truncateTelegramCallbackAnswer(text) };
+}
+
+/**
  * Callback data is `action:<payload>` where `<payload>` shape depends on the
  * action. Several actions (notably `model`) carry ids that contain literal
  * colons (e.g. `label::GPT-5.5 High`), so we must NOT naively split the whole
@@ -1089,7 +1109,7 @@ export async function handleCallbackQuery(ctx: BotContext, deps: CommandDeps): P
         return;
       }
       const result = await deps.commandExecutor.setMode(commandId, id);
-      await ctx.answerCallbackQuery({ text: result.ok ? `Mode: ${id}` : `Error: ${result.error}` });
+      await ctx.answerCallbackQuery(tgCallbackAnswer(result.ok ? `Mode: ${id}` : `Error: ${result.error ?? 'failed'}`));
       if (result.ok) {
         await ctx.editMessageText(`<b>Current mode:</b> ${escapeHtml(id)}`, { parse_mode: 'HTML' });
       }
@@ -1103,7 +1123,7 @@ export async function handleCallbackQuery(ctx: BotContext, deps: CommandDeps): P
       }
       const label = id.startsWith('label::') ? id.slice(7) : id;
       const result = await deps.commandExecutor.setModel(commandId, id);
-      await ctx.answerCallbackQuery({ text: result.ok ? `Model: ${label}` : `Error: ${result.error}` });
+      await ctx.answerCallbackQuery(tgCallbackAnswer(result.ok ? `Model: ${label}` : `Error: ${result.error ?? 'failed'}`));
       if (result.ok) {
         await ctx.editMessageText(`<b>Current model:</b> ${escapeHtml(label)}`, { parse_mode: 'HTML' });
       }
@@ -1192,7 +1212,7 @@ export async function handleCallbackQuery(ctx: BotContext, deps: CommandDeps): P
       }
       const result = await deps.commandExecutor.clickAction(commandId, qSelector);
       const qNames: Record<string, string> = { qan: 'Answered', qsk: 'Skipped', qco: 'Continued' };
-      await ctx.answerCallbackQuery({ text: result.ok ? qNames[action] ?? action : `Error: ${result.error}` });
+      await ctx.answerCallbackQuery(tgCallbackAnswer(result.ok ? qNames[action] ?? action : `Error: ${result.error ?? 'failed'}`));
       return;
     }
 
@@ -1201,18 +1221,14 @@ export async function handleCallbackQuery(ctx: BotContext, deps: CommandDeps): P
       return;
     }
 
-    // Prefer the per-card hash from callback_data — it targets the exact card
-    // the user tapped in Telegram. Fall back to a stable CSS-class selector if
-    // the hash has been evicted (server restart, two-bot scenarios), which
-    // still works when only one approval card is currently visible.
-    const fromHash = deps.messageTracker.resolveHash(hash);
-    const stableFallback = resolveStableActionSelector(action);
-    const selectorPath = fromHash ?? stableFallback;
+    // Prefer stable class selectors (see resolveActionSelectorPath). Hashed
+    // buildSelectorPath() values from extraction break across DOM updates.
+    const selectorPath = resolveActionSelectorPath(action, hash, h => deps.messageTracker.resolveHash(h));
 
     if (!selectorPath) {
-      await ctx.answerCallbackQuery({
-        text: 'Action no longer pending (already actioned, cleared, or restart).',
-      });
+      await ctx.answerCallbackQuery(tgCallbackAnswer(
+        'Action no longer pending (already actioned, cleared, or restart).',
+      ));
       return;
     }
 
@@ -1234,9 +1250,13 @@ export async function handleCallbackQuery(ctx: BotContext, deps: CommandDeps): P
       run: 'Running', skp: 'Skipped', alw: 'Allowed',
       bld: 'Building',
     };
-    await ctx.answerCallbackQuery({ text: result.ok ? names[action] ?? action : `Error: ${result.error}` });
+    await ctx.answerCallbackQuery(tgCallbackAnswer(
+      result.ok ? names[action] ?? action : `Error: ${result.error ?? 'failed'}`,
+    ));
   } catch (err) {
-    await ctx.answerCallbackQuery({ text: `Error: ${err instanceof Error ? err.message : err}` });
+    await ctx.answerCallbackQuery(tgCallbackAnswer(
+      `Error: ${err instanceof Error ? err.message : String(err)}`,
+    ));
   }
 }
 

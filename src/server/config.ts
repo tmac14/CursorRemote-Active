@@ -47,6 +47,8 @@ function getDefaultSelectors(): SelectorConfig {
   return {
     chatContainer: {
       strategies: [
+        ".composer-messages-container",
+        ".virtualized-composer-messages-scroll-container",
         "#workbench\\.parts\\.auxiliarybar",
         "div.composer-bar.editor",
         "[class*='composer-bar']",

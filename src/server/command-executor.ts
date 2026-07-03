@@ -1,5 +1,6 @@
 import type { CdpClient } from './cdp-client.js';
 import type { SelectorConfig, CommandResult, PlanModelOption } from './types.js';
+import { MESSAGE_WRAPPER_INPAGE_JS } from './message-wrapper-dom.js';
 
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 500;
@@ -457,10 +458,11 @@ export class CommandExecutor {
     const result = await this.client.evaluate(`
       (() => {
         const tcId = ${JSON.stringify(toolCallId)};
+        ${MESSAGE_WRAPPER_INPAGE_JS}
         const wrapper = document.querySelector('[data-tool-call-id="' + tcId + '"]')
-          || document.querySelector('[data-tool-call-id="' + tcId + '"]')?.closest('[data-flat-index]')
+          || closestMessageWrapper(document.querySelector('[data-tool-call-id="' + tcId + '"]'))
           || (() => {
-            for (const el of document.querySelectorAll('[data-flat-index]')) {
+            for (const el of queryAllMessageWrappers(document)) {
               const inner = el.querySelector('[data-tool-call-id="' + tcId + '"]');
               if (inner) return el;
             }
@@ -521,9 +523,11 @@ export class CommandExecutor {
       const expanded = await this.client.evaluate(`
         (() => {
           const tcId = ${JSON.stringify(toolCallId)};
+          ${MESSAGE_WRAPPER_INPAGE_JS}
           const wrapper = document.querySelector('[data-tool-call-id="' + tcId + '"]')
+            || closestMessageWrapper(document.querySelector('[data-tool-call-id="' + tcId + '"]'))
             || (() => {
-              for (const el of document.querySelectorAll('[data-flat-index]')) {
+              for (const el of queryAllMessageWrappers(document)) {
                 const inner = el.querySelector('[data-tool-call-id="' + tcId + '"]');
                 if (inner) return el;
               }
@@ -563,9 +567,11 @@ export class CommandExecutor {
       await this.client.evaluate(`
         (() => {
           const tcId = ${JSON.stringify(toolCallId)};
+          ${MESSAGE_WRAPPER_INPAGE_JS}
           const wrapper = document.querySelector('[data-tool-call-id="' + tcId + '"]')
+            || closestMessageWrapper(document.querySelector('[data-tool-call-id="' + tcId + '"]'))
             || (() => {
-              for (const el of document.querySelectorAll('[data-flat-index]')) {
+              for (const el of queryAllMessageWrappers(document)) {
                 const inner = el.querySelector('[data-tool-call-id="' + tcId + '"]');
                 if (inner) return el;
               }
